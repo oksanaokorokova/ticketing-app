@@ -1,0 +1,4 @@
+# Files that should NOT be copied into the backend container.
+node_modules
+npm-debug.log
+.env

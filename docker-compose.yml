@@ -1,0 +1,72 @@
+# Orchestrates the three tiers of the application.
+# Run everything from the repository root with:
+#   docker compose up --build
+
+services:
+  # --- Tier 3: database ---------------------------------------------------
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ticketing}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ticketing}
+      POSTGRES_DB: ${POSTGRES_DB:-ticketing}
+    # Keep database data on a named volume so it survives restarts.
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    # Report healthy only once Postgres is actually ready to accept
+    # connections, so the backend can wait for it.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ticketing}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # --- Mail catcher (development only) ------------------------------------
+  # Mailpit pretends to be an SMTP server but never delivers mail; it shows
+  # captured messages in a web UI at http://localhost:8025.
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025" # web UI
+      - "1025:1025" # SMTP
+
+  # --- Tier 2: backend API ------------------------------------------------
+  backend:
+    build: ./backend
+    environment:
+      PORT: 3000
+      # Connection string the backend will use in later stages.
+      DATABASE_URL: postgres://${POSTGRES_USER:-ticketing}:${POSTGRES_PASSWORD:-ticketing}@db:5432/${POSTGRES_DB:-ticketing}
+      # SMTP settings. Defaults point at the local Mailpit container.
+      # To use the real relay, set SMTP_HOST=relay1.dataart.com (and the
+      # matching port/secure/credentials) — no code change needed.
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-Ticketing System <no-reply@ticketing.local>}
+      # Base URL of the frontend, used to build verification links in emails.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:5173}
+    # Start the backend only after the database is healthy.
+    depends_on:
+      db:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    ports:
+      # Expose the API on the host too, handy for direct testing.
+      - "3000:3000"
+
+  # --- Tier 1: frontend SPA ----------------------------------------------
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      # Open the app in a browser at http://localhost:5173
+      - "5173:5173"
+
+# Named volume for persistent database storage.
+volumes:
+  db_data:
